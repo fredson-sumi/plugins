@@ -229,6 +229,7 @@ class OneBadPlugin(unittest.TestCase):
         "half a character in a kind": {"contributes": {"rules\ud800": [{}]}},
         "a locale that isn't text": {"name": {"en": "Home", "pt": float("nan")}},
         "a description that fills the index": {"description": "x" * 1_000_000},
+        "a description over the limit in bytes, not in characters": {"description": "é" * 10_000},
         "locales that fill the index": {"name": {"en": "Home"} | {f"x{n}": "" for n in range(50_000)}},
     }
 
@@ -238,6 +239,9 @@ class OneBadPlugin(unittest.TestCase):
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             failed, *_ = build_index.build_github(gh, out, {}, build_index.load_hidden("acme"))  # type: ignore[arg-type]
             listed = json.loads(out.write({}).read_text())["plugins"]
+        # A release that's skipped leaves nothing behind.
+        self.assertCountEqual([f"manifests/{path.name}" for path in (out.v1 / "manifests").iterdir()],
+                              [e["manifest"] for e in listed])
         return [(e["id"], e["version"]) for e in listed], failed
 
     def test_as_the_latest_release_it_skips_the_plugin(self):
@@ -253,6 +257,19 @@ class OneBadPlugin(unittest.TestCase):
                     _release("v2.0.0", "0.21.0"), {"tag": "v1.0.0", "manifest": {"min_securo_version": "0.20.0"} | manifest})
                 self.assertCountEqual(listed, [("maria/casa", "2.0.0"), ("joao/ok", "1.0.0")])
                 self.assertEqual(failed, 0)
+
+    def test_an_earlier_release_does_not_take_the_place_of_a_good_one(self):
+        good = _release("v1.5.0", "0.21.0")  # the one listed when 2.0.0, for the same Securo, isn't there
+        for name, manifest in self.BAD.items():
+            with self.subTest(name):
+                bad = {"tag": "v2.0.0", "manifest": {"min_securo_version": "0.21.0"} | manifest}
+                listed, _ = self.run_index(_release("v3.0.0", "0.22.0"), bad, good)
+                self.assertCountEqual(listed, [("maria/casa", "3.0.0"), ("maria/casa", "1.5.0"), ("joao/ok", "1.0.0")])
+
+    def test_a_manifest_just_within_the_limits_is_listed(self):
+        for name, manifest in {"long text": {"description": "x" * 15_000}, "nested": {"contributes": {"rules": _nested(95)}}}.items():
+            with self.subTest(name):
+                self.assertIn(("maria/casa", "1.0.0"), self.run_index({"tag": "v1.0.0", "manifest": manifest})[0])
 
     def test_nesting_the_json_parser_refuses_is_refused_too(self):
         for depth in (2_000, 200_000):

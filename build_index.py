@@ -34,11 +34,15 @@ from pathlib import Path
 TOPIC = "securo-plugin"
 MANIFEST_FILE = "securo-plugin.json"
 MAX_MANIFEST_BYTES = 2 << 20
+#: What an index entry may take from a manifest: Securo refuses an index over 4 MB.
+MAX_ENTRY_BYTES = 16 << 10
+#: As long as Securo accepts for `version`. Python refuses to read a number of thousands of digits.
+MAX_VERSION_LENGTH = 32
+#: Far more than any manifest needs; reading deeper values recursively fails.
+MAX_DEPTH = 100
 MAX_README_BYTES = 256 << 10
 MAX_ARCHIVE_BYTES = 20 << 20
 MAX_ICON_BYTES = 64 << 10
-#: Securo refuses an index over 4 MB, so no plugin may take much of it.
-MAX_ENTRY_BYTES = 16 << 10
 README_NAMES = ("README.md", "readme.md", "Readme.md")
 #: A plugin's icon, at the root of its repository like its README.
 ICON_NAMES = ("icon.png", "icon.webp")
@@ -46,10 +50,6 @@ ICON_NAMES = ("icon.png", "icon.webp")
 # The same patterns Securo checks; Securo validates the whole manifest again
 # before anything is installed, so these only keep obviously broken entries out.
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,63}$")
-#: As long as Securo accepts for `version`. Python refuses to read a number of thousands of digits.
-MAX_VERSION_LENGTH = 32
-#: Far more than any manifest needs; reading deeper values recursively fails.
-MAX_DEPTH = 100
 VERSION_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 REPOSITORY_PATTERN = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOCALE_PATTERN = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
@@ -104,6 +104,20 @@ def _locales(manifest: dict) -> list[str]:
 
 #: The workspace types a plugin can be meant for; both when the manifest leaves it out.
 WORKSPACE_TYPES = ["personal", "business"]
+
+
+def _listed(manifest: dict) -> dict:
+    """What the plugin's index entry takes from its manifest."""
+    return {
+        "name": manifest["name"],
+        "description": manifest["description"],
+        "version": manifest["version"],
+        "license": manifest["license"],
+        "min_securo_version": manifest["min_securo_version"],
+        "contributes": {kind: len(items) for kind, items in manifest["contributes"].items()},
+        "workspaces": manifest.get("workspaces", WORKSPACE_TYPES),
+        "locales": _locales(manifest),
+    }
 
 
 def _check_values(value, depth: int = 0) -> None:
@@ -167,6 +181,9 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
         raise Invalid(f"`id` is {manifest['id']}, expected {plugin_id}")
     if repository is not None and manifest["repository"].lower() != repository.lower():
         raise Invalid(f"`repository` is {manifest['repository']}, expected {repository}")
+    # Here and not when it's written: a release refused later would already have taken another's place.
+    if len(json.dumps(_listed(manifest), indent=2, ensure_ascii=False).encode()) > MAX_ENTRY_BYTES:
+        raise Invalid(f"its name, description and lists take more than {MAX_ENTRY_BYTES // 1024} KB of the index")
     return manifest
 
 
@@ -196,6 +213,7 @@ class Output:
             archive: bytes | None = None, icon: bytes | None = None, stars: int = 0, stars_7d: int = 0, topics: list[str] | None = None,
             added_at: datetime | None = None, updated_at: datetime | None = None) -> dict:
         stem = f"{manifest['id'].replace('/', '--')}--{commit}"
+        (self.v1 / "manifests" / f"{stem}.json").write_bytes(manifest_body)
         entry = {
             "id": manifest["id"],
             "repository": manifest["repository"],
@@ -203,23 +221,13 @@ class Output:
             "commit": commit,
             "manifest": f"manifests/{stem}.json",
             "manifest_sha256": sha256(manifest_body),
-            "name": manifest["name"],
-            "description": manifest["description"],
-            "version": manifest["version"],
-            "license": manifest["license"],
-            "min_securo_version": manifest["min_securo_version"],
-            "contributes": {kind: len(items) for kind, items in manifest["contributes"].items()},
-            "workspaces": manifest.get("workspaces", WORKSPACE_TYPES),
-            "locales": _locales(manifest),
+            **_listed(manifest),
             "topics": topics or [],
             "stars": stars,
             "stars_7d": stars_7d,
             "added_at": iso(added_at) if added_at else None,
             "updated_at": iso(updated_at) if updated_at else None,
         }
-        if len(json.dumps(entry, indent=2, ensure_ascii=False).encode()) > MAX_ENTRY_BYTES:
-            raise Invalid(f"its name, description and lists take more than {MAX_ENTRY_BYTES // 1024} KB of the index")
-        (self.v1 / "manifests" / f"{stem}.json").write_bytes(manifest_body)
         if readme is not None and len(readme) <= MAX_README_BYTES:
             (self.v1 / "readmes" / f"{stem}.md").write_bytes(readme)
             entry |= {"readme": f"readmes/{stem}.md", "readme_sha256": sha256(readme)}
