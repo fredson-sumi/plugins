@@ -20,7 +20,7 @@ So you can raise `min_securo_version` to use a new Securo feature without droppi
 
 ### Release notes
 
-Describe what changed in each GitHub release. The plugin's page in Securo lists them in its Releases tab, and someone installing or updating can open what's new for them before confirming. The index copies the descriptions of your last 30 releases (up to 256 KB in all, dropping the oldest first). Write them in Markdown: raw HTML is left out, and an image loads only when it's a file in your repository, written as a relative path and present in the release being offered (GitHub's own release page doesn't show such an image). Any other image, including one pasted into the release, is shown as a link.
+Describe what changed in each GitHub release. The plugin's page in Securo lists them in its Releases tab, and someone installing or updating can open what's new for them before confirming. The index copies the descriptions of your last 30 releases (up to 256 KB in all, dropping the oldest first). Write them in Markdown. Securo loads no images from them: a Markdown image is shown as a link, and raw HTML, such as an image pasted into the release, is left out.
 
 ## The manifest
 
