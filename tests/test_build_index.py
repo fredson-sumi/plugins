@@ -1,6 +1,8 @@
 import contextlib
 import hashlib
+import http.client
 import io
+import itertools
 import json
 import subprocess
 import sys
@@ -220,7 +222,7 @@ class OneBadPlugin(unittest.TestCase):
     BAD = {
         "endless version": {"version": "9" * 5000 + ".0.0"},  # more digits than int() reads
         "endless min_securo_version": {"min_securo_version": "9" * 5000 + ".0.0"},
-        "deep contributes": {"contributes": {"rules": _nested(500)}},
+        "deep contributes": {"contributes": {"rules": _nested(2_000)}},
         "deep name": {"name": {"en": "Home", "pt": _nested(500)}},
         "list in workspaces": {"workspaces": [[]]},
         "object in workspaces": {"workspaces": [{}]},
@@ -230,11 +232,14 @@ class OneBadPlugin(unittest.TestCase):
         "a locale that isn't text": {"name": {"en": "Home", "pt": float("nan")}},
         "a description that fills the index": {"description": "x" * 1_000_000},
         "a description over the limit in bytes, not in characters": {"description": "é" * 10_000},
-        "locales that fill the index": {"name": {"en": "Home"} | {f"x{n}": "" for n in range(50_000)}},
+        "locales that fill the index": {"name": {"en": "Home"} | {"".join(k): "" for k in itertools.product("abcdefghij", repeat=3)}},
+        "a mistyped locale": {"name": {"en": "Home", "pt-br": "Casa"}},
     }
 
     def run_index(self, *releases: dict) -> tuple[list[tuple[str, str]], int]:
-        gh = FakeIndexGitHub({"maria/casa": {"releases": list(releases)}, "joao/ok": {}})
+        return self.run_github(FakeIndexGitHub({"maria/casa": {"releases": list(releases)}, "joao/ok": {}}))
+
+    def run_github(self, gh: "FakeIndexGitHub") -> tuple[list[tuple[str, str]], int]:
         out, log = build_index.Output(Path(tempfile.mkdtemp())), io.StringIO()
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             failed, *_ = build_index.build_github(gh, out, {}, build_index.load_hidden("acme"))  # type: ignore[arg-type]
@@ -267,14 +272,28 @@ class OneBadPlugin(unittest.TestCase):
                 self.assertCountEqual(listed, [("maria/casa", "3.0.0"), ("maria/casa", "1.5.0"), ("joao/ok", "1.0.0")])
 
     def test_a_manifest_just_within_the_limits_is_listed(self):
-        for name, manifest in {"long text": {"description": "x" * 15_000}, "nested": {"contributes": {"rules": _nested(95)}}}.items():
-            with self.subTest(name):
-                self.assertIn(("maria/casa", "1.0.0"), self.run_index({"tag": "v1.0.0", "manifest": manifest})[0])
+        manifest = {"description": {"en": "x" * 15_000, "pt-BR": "Casa"}}
+        self.assertIn(("maria/casa", "1.0.0"), self.run_index({"tag": "v1.0.0", "manifest": manifest})[0])
 
-    def test_nesting_the_json_parser_refuses_is_refused_too(self):
-        for depth in (2_000, 200_000):
-            with self.subTest(depth), self.assertRaises(build_index.Invalid):
-                build_index.check_manifest(b'{"name": ' + b"[" * depth + b"]" * depth + b"}")
+    def test_any_error_while_reading_a_release_skips_it_alone(self):
+        """Such as nesting the JSON parser gives up on, or GitHub hanging up halfway."""
+        class Failing(FakeIndexGitHub):
+            def get(self, url: str, **options) -> bytes:
+                if "/maria/casa/" in url and url.endswith("/securo-plugin.json") and self.failing in url:
+                    if isinstance(self.error, bytes):
+                        return self.error
+                    raise self.error
+                return super().get(url, **options)
+
+        releases = [_release("v2.0.0", "0.21.0"), _release("v1.0.0", "0.20.0")]
+        latest = FakeIndexGitHub.commit("maria/casa", "v2.0.0")
+        for error in (b"[" * 200_000, TimeoutError("timed out"), http.client.RemoteDisconnected(), http.client.IncompleteRead(b"")):
+            for failing, expected in ((latest, []), ("/v1.0.0/", [("maria/casa", "2.0.0")])):
+                with self.subTest(error=str(error)[:20], failing=failing):
+                    gh = Failing({"maria/casa": {"releases": releases}, "joao/ok": {}})
+                    gh.error, gh.failing = error, failing
+                    listed, _ = self.run_github(gh)
+                    self.assertCountEqual(listed, [*expected, ("joao/ok", "1.0.0")])
 
     def test_a_version_as_long_as_securo_accepts_is_listed(self):
         longest = "1" * 28 + ".0.0"

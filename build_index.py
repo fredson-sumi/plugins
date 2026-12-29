@@ -38,8 +38,6 @@ MAX_MANIFEST_BYTES = 2 << 20
 MAX_ENTRY_BYTES = 16 << 10
 #: As long as Securo accepts for `version`. Python refuses to read a number of thousands of digits.
 MAX_VERSION_LENGTH = 32
-#: Far more than any manifest needs; reading deeper values recursively fails.
-MAX_DEPTH = 100
 MAX_README_BYTES = 256 << 10
 MAX_ARCHIVE_BYTES = 20 << 20
 MAX_ICON_BYTES = 64 << 10
@@ -58,6 +56,11 @@ CODE_FIELDS = ("runtime", "network", "api_scopes")
 
 class Invalid(Exception):
     """A plugin that can't be listed, and why."""
+
+
+def reason(exc: Exception) -> str:
+    """Why a plugin was skipped: an error nobody expected also says its kind."""
+    return str(exc) if isinstance(exc, Invalid) else repr(exc)
 
 
 class BadIcon(Exception):
@@ -81,6 +84,8 @@ def _text(value, field: str) -> dict[str, str]:
         return {"en": value}
     if not isinstance(value, dict) or "en" not in value or not all(isinstance(text, str) for text in value.values()):
         raise Invalid(f"{field} needs text or a locale map with `en`")
+    if bad := [locale for locale in value if not LOCALE_PATTERN.match(locale)]:
+        raise Invalid(f"{field} has {', '.join(bad)[:80]!r}, not a locale like `en` or `pt-BR`")
     return value
 
 
@@ -120,35 +125,16 @@ def _listed(manifest: dict) -> dict:
     }
 
 
-def _check_values(value, depth: int = 0) -> None:
-    """Refuses what JSON allows but the rest of the build can't read or write."""
-    if depth > MAX_DEPTH:
-        raise Invalid(f"{MANIFEST_FILE} is nested too deep")
-    if isinstance(value, str):
-        try:
-            value.encode()
-        except UnicodeEncodeError as exc:
-            raise Invalid(f"{MANIFEST_FILE} has text that isn't valid Unicode") from exc
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            _check_values(key, depth + 1)
-            _check_values(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_values(item, depth + 1)
-
-
 def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str | None = None) -> dict:
     """The manifest as JSON, if it's one this index can list."""
     if len(body) > MAX_MANIFEST_BYTES:
         raise Invalid(f"{MANIFEST_FILE} is larger than {MAX_MANIFEST_BYTES} bytes")
     try:
         manifest = json.loads(body)
-    except (ValueError, RecursionError) as exc:
+    except ValueError as exc:
         raise Invalid(f"{MANIFEST_FILE} isn't JSON") from exc
     if not isinstance(manifest, dict):
         raise Invalid(f"{MANIFEST_FILE} isn't an object")
-    _check_values(manifest)
     # A plugin that brings MCP servers runs no code, yet declares the hosts
     # those servers are on: `network` without a `runtime` is fine for it.
     contributed = manifest.get("contributes")
@@ -174,8 +160,8 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
     if not any(contributes.values()):
         raise Invalid("contributes nothing")
     workspaces = manifest.get("workspaces", WORKSPACE_TYPES)
-    if (not isinstance(workspaces, list) or not workspaces or not all(isinstance(w, str) for w in workspaces)
-            or len(set(workspaces)) != len(workspaces) or not set(workspaces) <= set(WORKSPACE_TYPES)):
+    if (not isinstance(workspaces, list) or not workspaces or len(set(workspaces)) != len(workspaces)
+            or not set(workspaces) <= set(WORKSPACE_TYPES)):
         raise Invalid(f"`workspaces` must list one or both of: {', '.join(WORKSPACE_TYPES)}")
     if plugin_id is not None and manifest["id"] != plugin_id:
         raise Invalid(f"`id` is {manifest['id']}, expected {plugin_id}")
@@ -362,19 +348,14 @@ def build_local(folders: list[Path], out: Output) -> int:
         try:
             body = (folder / MANIFEST_FILE).read_bytes()
             manifest = check_manifest(body)
-        except (OSError, Invalid) as exc:
-            print(f"✗ {folder}: {exc}", file=sys.stderr)
-            failed += 1
-            continue
-        readme = next((folder / n for n in README_NAMES if (folder / n).exists()), None)
-        icon = _read_icon(folder)
-        stamp = now()
-        archive = _archive_folder(folder) if "runtime" in manifest else None
-        try:
+            readme = next((folder / n for n in README_NAMES if (folder / n).exists()), None)
+            icon = _read_icon(folder)
+            stamp = now()
+            archive = _archive_folder(folder) if "runtime" in manifest else None
             out.add(manifest, body, readme.read_bytes() if readme else None, commit=_git_commit(folder),
                     release=f"v{manifest['version']}", archive=archive, icon=icon, added_at=stamp, updated_at=stamp)
-        except Invalid as exc:
-            print(f"✗ {folder}: {exc}", file=sys.stderr)
+        except Exception as exc:  # whatever is wrong with one plugin, the others are still listed
+            print(f"✗ {folder}: {reason(exc)}", file=sys.stderr)
             failed += 1
             continue
         print(f"✓ {manifest['id']} {manifest['version']}")
@@ -477,8 +458,8 @@ def _earlier_releases(gh: GitHub, full: str, repo: dict, latest: dict, manifest:
     """
     try:
         releases = gh.json(f"/repos/{full}/releases?per_page={RELEASES_SEEN}")
-    except (urllib.error.URLError, ValueError) as exc:
-        print(f"! {full}: earlier releases left out ({exc})", file=sys.stderr)
+    except Exception as exc:
+        print(f"! {full}: earlier releases left out ({reason(exc)})", file=sys.stderr)
         return []
     candidates = []
     for release in releases if isinstance(releases, list) else []:
@@ -487,8 +468,8 @@ def _earlier_releases(gh: GitHub, full: str, repo: dict, latest: dict, manifest:
             continue
         try:
             candidate = _manifest_at(gh, full, repo, urllib.parse.quote(tag, safe=""))[1]
-        except (Invalid, urllib.error.URLError, ValueError) as exc:
-            print(f"! {full} {tag}: left out ({exc})", file=sys.stderr)
+        except Exception as exc:
+            print(f"! {full} {tag}: left out ({reason(exc)})", file=sys.stderr)
             continue
         if version_tuple(candidate["version"]) < version_tuple(manifest["version"]) and not is_hidden(hidden, candidate, repo):
             candidates.append((release, candidate))
@@ -508,8 +489,8 @@ def _earlier_releases(gh: GitHub, full: str, repo: dict, latest: dict, manifest:
             if pinned in commits or pinned_manifest != candidate:
                 continue
             copies = _copies(gh, full, pinned, candidate)
-        except (Invalid, urllib.error.URLError, KeyError, ValueError, TypeError) as exc:
-            print(f"! {full} {release['tag_name']}: left out ({exc})", file=sys.stderr)
+        except Exception as exc:
+            print(f"! {full} {release['tag_name']}: left out ({reason(exc)})", file=sys.stderr)
             continue
         kept.append((release, pinned, body, candidate, *copies))
         floor = version_tuple(candidate["min_securo_version"])
@@ -564,8 +545,8 @@ def build_github(gh: GitHub, out: Output, state: dict,
             history = [h for h in history if h[0][:10] != iso(today)[:10]] + [[iso(today), stars]]
             seen[manifest["id"]] = {"added_at": iso(added_at), "stars": history}
             print(f"✓ {manifest['id']} {manifest['version']} ({tag})")
-        except (Invalid, urllib.error.URLError, KeyError, ValueError) as exc:
-            print(f"✗ {full}: {exc}", file=sys.stderr)
+        except Exception as exc:  # whatever is wrong with one plugin, the others are still listed
+            print(f"✗ {full}: {reason(exc)}", file=sys.stderr)
             failed += 1
             continue
         for earlier, pinned, body, candidate, readme, icon, archive in _earlier_releases(
@@ -573,8 +554,8 @@ def build_github(gh: GitHub, out: Output, state: dict,
             try:
                 out.add(candidate, body, readme, commit=pinned, release=earlier["tag_name"], archive=archive, icon=icon,
                         updated_at=_parse_time(earlier.get("published_at")) or today, **listing)
-            except Invalid as exc:
-                print(f"! {full} {earlier['tag_name']}: left out ({exc})", file=sys.stderr)
+            except Exception as exc:
+                print(f"! {full} {earlier['tag_name']}: left out ({reason(exc)})", file=sys.stderr)
                 continue
             print(f"✓ {candidate['id']} {candidate['version']} ({earlier['tag_name']}, for Securo {candidate['min_securo_version']})")
     return failed, skipped, seen
