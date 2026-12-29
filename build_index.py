@@ -549,8 +549,6 @@ def build_github(gh: GitHub, out: Output, state: dict,
         except Exception as exc:  # whatever is wrong with one plugin, the others are still listed
             print(f"✗ {full}: {reason(exc)}", file=sys.stderr)
             failed += 1
-            if full.lower() in state:  # when it's back, it keeps the date it was added and its stars
-                seen[full.lower()] = state[full.lower()]
             continue
         for earlier, pinned, body, candidate, readme, icon, archive in _earlier_releases(
                 gh, full, repo, release, manifest, commit, hidden):

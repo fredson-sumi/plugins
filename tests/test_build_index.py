@@ -302,13 +302,6 @@ class OneBadPlugin(unittest.TestCase):
                 json.loads((EXAMPLE / "securo-plugin.json").read_text()) | {"description": "x" * 1_000 + "\ud800"}).encode())
         self.assertLess(len(build_index.reason(caught.exception)), 200)
 
-    def test_a_skipped_plugin_keeps_its_date_and_stars(self):
-        known = {"added_at": "2026-01-01T00:00:00Z", "stars": [["2026-01-01T00:00:00Z", 3]]}
-        gh = FakeIndexGitHub({"Maria/Casa": {"manifest": {"workspaces": [{}]}}, "joao/ok": {}})
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            _, _, state = build_index.build_github(gh, build_index.Output(Path(tempfile.mkdtemp())), {"maria/casa": known})  # type: ignore[arg-type]
-        self.assertEqual(state["maria/casa"], known)
-
     def test_when_no_plugin_can_be_read_nothing_is_published(self):
         gh, out = FakeIndexGitHub({"maria/casa": {}, "joao/ok": {}}), Path(tempfile.mkdtemp())
         with mock.patch.object(gh, "json", side_effect=TimeoutError("timed out")), \
