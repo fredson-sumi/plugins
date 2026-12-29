@@ -44,6 +44,8 @@ ICON_NAMES = ("icon.png", "icon.webp")
 # The same patterns Securo checks; Securo validates the whole manifest again
 # before anything is installed, so these only keep obviously broken entries out.
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,63}$")
+#: As long as Securo accepts. Versions are compared as numbers, and Python refuses to read one of thousands of digits.
+MAX_VERSION_LENGTH = 32
 VERSION_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 REPOSITORY_PATTERN = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOCALE_PATTERN = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
@@ -106,7 +108,7 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
         raise Invalid(f"{MANIFEST_FILE} is larger than {MAX_MANIFEST_BYTES} bytes")
     try:
         manifest = json.loads(body)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise Invalid(f"{MANIFEST_FILE} isn't JSON") from exc
     if not isinstance(manifest, dict):
         raise Invalid(f"{MANIFEST_FILE} isn't an object")
@@ -123,6 +125,8 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
                            ("min_securo_version", VERSION_PATTERN), ("repository", REPOSITORY_PATTERN)):
         if not isinstance(manifest.get(field), str) or not pattern.match(manifest[field]):
             raise Invalid(f"`{field}` is missing or malformed")
+        if pattern is VERSION_PATTERN and len(manifest[field]) > MAX_VERSION_LENGTH:
+            raise Invalid(f"`{field}` is longer than {MAX_VERSION_LENGTH} characters")
     if not isinstance(manifest.get("license"), str) or not 2 <= len(manifest["license"]) <= 64:
         raise Invalid("`license` is missing")
     _text(manifest.get("name"), "name")

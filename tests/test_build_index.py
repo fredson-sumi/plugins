@@ -207,6 +207,37 @@ class Manifest(unittest.TestCase):
         self.assertEqual(build_index.check_manifest(self.manifest(workspaces=["business"]))["workspaces"], ["business"])
 
 
+class OneBadPlugin(unittest.TestCase):
+    """A manifest Python can't work with skips its release, not the whole index."""
+
+    LONG = "9" * 5000 + ".0.0"  # more digits than int() reads
+
+    def run_index(self, *releases: dict) -> tuple[list[tuple[str, str]], int]:
+        gh = FakeIndexGitHub({"maria/casa": {"releases": list(releases)}, "joao/ok": {}})
+        out, log = build_index.Output(Path(tempfile.mkdtemp())), io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            failed, *_ = build_index.build_github(gh, out, {}, build_index.load_hidden(""))  # type: ignore[arg-type]
+        return [(e["id"], e["version"]) for e in out.entries], failed
+
+    def test_a_latest_release_with_an_endless_version_skips_the_plugin(self):
+        for field in ("version", "min_securo_version"):
+            with self.subTest(field):
+                listed, failed = self.run_index({"tag": "v2.0.0", "manifest": {field: self.LONG}})
+                self.assertEqual((listed, failed), ([("joao/ok", "1.0.0")], 1))
+
+    def test_an_earlier_release_with_an_endless_version_is_left_out_alone(self):
+        for field in ("version", "min_securo_version"):
+            with self.subTest(field):
+                listed, failed = self.run_index(
+                    _release("v2.0.0", "0.21.0"), {"tag": "v1.0.0", "manifest": {field: self.LONG}})
+                self.assertCountEqual(listed, [("maria/casa", "2.0.0"), ("joao/ok", "1.0.0")])
+                self.assertEqual(failed, 0)
+
+    def test_a_manifest_nested_too_deep_is_refused(self):
+        with self.assertRaises(build_index.Invalid):
+            build_index.check_manifest(b"[" * 200_000)
+
+
 class Stars(unittest.TestCase):
     def test_gained_against_the_newest_count_a_week_old(self):
         today = datetime(2026, 11, 10, tzinfo=timezone.utc)
