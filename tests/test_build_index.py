@@ -207,35 +207,59 @@ class Manifest(unittest.TestCase):
         self.assertEqual(build_index.check_manifest(self.manifest(workspaces=["business"]))["workspaces"], ["business"])
 
 
-class OneBadPlugin(unittest.TestCase):
-    """A manifest Python can't work with skips its release, not the whole index."""
+def _nested(depth: int) -> list:
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
 
-    LONG = "9" * 5000 + ".0.0"  # more digits than int() reads
+
+class OneBadPlugin(unittest.TestCase):
+    """A manifest the build can't work with skips its release, never the whole index."""
+
+    BAD = {
+        "endless version": {"version": "9" * 5000 + ".0.0"},  # more digits than int() reads
+        "endless min_securo_version": {"min_securo_version": "9" * 5000 + ".0.0"},
+        "deep contributes": {"contributes": {"rules": _nested(500)}},
+        "deep name": {"name": {"en": "Home", "pt": _nested(500)}},
+        "list in workspaces": {"workspaces": [[]]},
+        "object in workspaces": {"workspaces": [{}]},
+        "half a character in the name": {"name": "\ud800"},
+        "half a character in the license": {"license": "MIT\ud800"},
+        "half a character in a kind": {"contributes": {"rules\ud800": [{}]}},
+    }
 
     def run_index(self, *releases: dict) -> tuple[list[tuple[str, str]], int]:
         gh = FakeIndexGitHub({"maria/casa": {"releases": list(releases)}, "joao/ok": {}})
         out, log = build_index.Output(Path(tempfile.mkdtemp())), io.StringIO()
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
-            failed, *_ = build_index.build_github(gh, out, {}, build_index.load_hidden(""))  # type: ignore[arg-type]
-        return [(e["id"], e["version"]) for e in out.entries], failed
+            failed, *_ = build_index.build_github(gh, out, {}, build_index.load_hidden("acme"))  # type: ignore[arg-type]
+            listed = json.loads(out.write({}).read_text())["plugins"]
+        return [(e["id"], e["version"]) for e in listed], failed
 
-    def test_a_latest_release_with_an_endless_version_skips_the_plugin(self):
-        for field in ("version", "min_securo_version"):
-            with self.subTest(field):
-                listed, failed = self.run_index({"tag": "v2.0.0", "manifest": {field: self.LONG}})
+    def test_as_the_latest_release_it_skips_the_plugin(self):
+        for name, manifest in self.BAD.items():
+            with self.subTest(name):
+                listed, failed = self.run_index({"tag": "v2.0.0", "manifest": manifest})
                 self.assertEqual((listed, failed), ([("joao/ok", "1.0.0")], 1))
 
-    def test_an_earlier_release_with_an_endless_version_is_left_out_alone(self):
-        for field in ("version", "min_securo_version"):
-            with self.subTest(field):
+    def test_as_an_earlier_release_it_is_left_out_alone(self):
+        for name, manifest in self.BAD.items():
+            with self.subTest(name):
                 listed, failed = self.run_index(
-                    _release("v2.0.0", "0.21.0"), {"tag": "v1.0.0", "manifest": {field: self.LONG}})
+                    _release("v2.0.0", "0.21.0"), {"tag": "v1.0.0", "manifest": {"min_securo_version": "0.20.0"} | manifest})
                 self.assertCountEqual(listed, [("maria/casa", "2.0.0"), ("joao/ok", "1.0.0")])
                 self.assertEqual(failed, 0)
 
-    def test_a_manifest_nested_too_deep_is_refused(self):
-        with self.assertRaises(build_index.Invalid):
-            build_index.check_manifest(b"[" * 200_000)
+    def test_nesting_the_json_parser_refuses_is_refused_too(self):
+        for depth in (2_000, 200_000):
+            with self.subTest(depth), self.assertRaises(build_index.Invalid):
+                build_index.check_manifest(b'{"name": ' + b"[" * depth + b"]" * depth + b"}")
+
+    def test_a_version_as_long_as_securo_accepts_is_listed(self):
+        longest = "1" * 28 + ".0.0"
+        self.assertIn(("maria/casa", longest), self.run_index({"tag": "v1.0.0", "manifest": {"version": longest}})[0])
+        self.assertEqual(self.run_index({"tag": "v1.0.0", "manifest": {"version": "1" + longest}})[1], 1)
 
 
 class Stars(unittest.TestCase):

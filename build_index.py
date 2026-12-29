@@ -44,8 +44,10 @@ ICON_NAMES = ("icon.png", "icon.webp")
 # The same patterns Securo checks; Securo validates the whole manifest again
 # before anything is installed, so these only keep obviously broken entries out.
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9-]{0,63}$")
-#: As long as Securo accepts. Versions are compared as numbers, and Python refuses to read one of thousands of digits.
+#: As long as Securo accepts for `version`. Python refuses to read a number of thousands of digits.
 MAX_VERSION_LENGTH = 32
+#: Far more than any manifest needs; reading deeper values recursively fails.
+MAX_DEPTH = 100
 VERSION_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 REPOSITORY_PATTERN = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOCALE_PATTERN = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
@@ -102,6 +104,24 @@ def _locales(manifest: dict) -> list[str]:
 WORKSPACE_TYPES = ["personal", "business"]
 
 
+def _check_values(value, depth: int = 0) -> None:
+    """Refuses what JSON allows but the rest of the build can't read or write."""
+    if depth > MAX_DEPTH:
+        raise Invalid(f"{MANIFEST_FILE} is nested too deep")
+    if isinstance(value, str):
+        try:
+            value.encode()
+        except UnicodeEncodeError as exc:
+            raise Invalid(f"{MANIFEST_FILE} has text that isn't valid Unicode") from exc
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_values(key, depth + 1)
+            _check_values(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _check_values(item, depth + 1)
+
+
 def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str | None = None) -> dict:
     """The manifest as JSON, if it's one this index can list."""
     if len(body) > MAX_MANIFEST_BYTES:
@@ -112,6 +132,7 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
         raise Invalid(f"{MANIFEST_FILE} isn't JSON") from exc
     if not isinstance(manifest, dict):
         raise Invalid(f"{MANIFEST_FILE} isn't an object")
+    _check_values(manifest)
     # A plugin that brings MCP servers runs no code, yet declares the hosts
     # those servers are on: `network` without a `runtime` is fine for it.
     contributed = manifest.get("contributes")
@@ -137,8 +158,8 @@ def check_manifest(body: bytes, *, plugin_id: str | None = None, repository: str
     if not any(contributes.values()):
         raise Invalid("contributes nothing")
     workspaces = manifest.get("workspaces", WORKSPACE_TYPES)
-    if (not isinstance(workspaces, list) or not workspaces or len(set(workspaces)) != len(workspaces)
-            or not set(workspaces) <= set(WORKSPACE_TYPES)):
+    if (not isinstance(workspaces, list) or not workspaces or not all(isinstance(w, str) for w in workspaces)
+            or len(set(workspaces)) != len(workspaces) or not set(workspaces) <= set(WORKSPACE_TYPES)):
         raise Invalid(f"`workspaces` must list one or both of: {', '.join(WORKSPACE_TYPES)}")
     if plugin_id is not None and manifest["id"] != plugin_id:
         raise Invalid(f"`id` is {manifest['id']}, expected {plugin_id}")
