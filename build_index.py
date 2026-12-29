@@ -60,7 +60,8 @@ class Invalid(Exception):
 
 def reason(exc: Exception) -> str:
     """Why a plugin was skipped: an error nobody expected also says its kind."""
-    return str(exc) if isinstance(exc, Invalid) else repr(exc)
+    # Not its repr: a Unicode error's holds the whole text it failed on.
+    return str(exc) if isinstance(exc, Invalid) else f"{type(exc).__name__}: {exc}"
 
 
 class BadIcon(Exception):
@@ -548,6 +549,8 @@ def build_github(gh: GitHub, out: Output, state: dict,
         except Exception as exc:  # whatever is wrong with one plugin, the others are still listed
             print(f"✗ {full}: {reason(exc)}", file=sys.stderr)
             failed += 1
+            if full.lower() in state:  # when it's back, it keeps the date it was added and its stars
+                seen[full.lower()] = state[full.lower()]
             continue
         for earlier, pinned, body, candidate, readme, icon, archive in _earlier_releases(
                 gh, full, repo, release, manifest, commit, hidden):
@@ -594,6 +597,9 @@ def main() -> int:
     else:
         failed, hidden_count, state = build_github(GitHub(os.environ.get("GITHUB_TOKEN")), out, load_state(args.state),
                                                    load_hidden(os.environ.get(HIDDEN_ENV)))
+        if failed and not out.entries:  # GitHub is down, or this script is broken
+            print("No plugin could be read: the published index stays as it is.", file=sys.stderr)
+            return 1
         (out.v1 / "state.json").write_text(json.dumps(state, indent=1) + "\n")
         index = out.write(load_revoked(args.revoked))
     plugins = len({entry["id"] for entry in out.entries})

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -294,6 +295,36 @@ class OneBadPlugin(unittest.TestCase):
                     gh.error, gh.failing = error, failing
                     listed, _ = self.run_github(gh)
                     self.assertCountEqual(listed, [*expected, ("joao/ok", "1.0.0")])
+
+    def test_the_log_does_not_repeat_the_text_it_failed_on(self):
+        with self.assertRaises(UnicodeEncodeError) as caught:
+            build_index.check_manifest(json.dumps(
+                json.loads((EXAMPLE / "securo-plugin.json").read_text()) | {"description": "x" * 1_000 + "\ud800"}).encode())
+        self.assertLess(len(build_index.reason(caught.exception)), 200)
+
+    def test_a_skipped_plugin_keeps_its_date_and_stars(self):
+        known = {"added_at": "2026-01-01T00:00:00Z", "stars": [["2026-01-01T00:00:00Z", 3]]}
+        gh = FakeIndexGitHub({"Maria/Casa": {"manifest": {"workspaces": [{}]}}, "joao/ok": {}})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            _, _, state = build_index.build_github(gh, build_index.Output(Path(tempfile.mkdtemp())), {"maria/casa": known})  # type: ignore[arg-type]
+        self.assertEqual(state["maria/casa"], known)
+
+    def test_when_no_plugin_can_be_read_nothing_is_published(self):
+        gh, out = FakeIndexGitHub({"maria/casa": {}, "joao/ok": {}}), Path(tempfile.mkdtemp())
+        with mock.patch.object(gh, "json", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(build_index, "GitHub", lambda token: gh), \
+                mock.patch.object(sys, "argv", ["build_index.py", "github", "--out", str(out)]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(build_index.main(), 1)
+        self.assertFalse((out / "v1" / "index.json").exists())
+
+    def test_a_broken_folder_does_not_stop_the_others(self):
+        folder = Path(tempfile.mkdtemp())
+        manifest = json.loads((EXAMPLE / "securo-plugin.json").read_text()) | {"workspaces": [{}]}
+        (folder / "securo-plugin.json").write_text(json.dumps(manifest))
+        result, v1 = build(folder, CODE_EXAMPLE)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual([e["id"] for e in json.loads((v1 / "index.json").read_text())["plugins"]], ["your-name/hello-sync"])
 
     def test_a_version_as_long_as_securo_accepts_is_listed(self):
         longest = "1" * 28 + ".0.0"
