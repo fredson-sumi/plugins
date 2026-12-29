@@ -215,7 +215,7 @@ def _nested(depth: int) -> list:
 
 
 class OneBadPlugin(unittest.TestCase):
-    """A manifest the build can't work with skips its release, never the whole index."""
+    """A manifest that would stop the build, or make the index unreadable, skips its release only."""
 
     BAD = {
         "endless version": {"version": "9" * 5000 + ".0.0"},  # more digits than int() reads
@@ -227,6 +227,9 @@ class OneBadPlugin(unittest.TestCase):
         "half a character in the name": {"name": "\ud800"},
         "half a character in the license": {"license": "MIT\ud800"},
         "half a character in a kind": {"contributes": {"rules\ud800": [{}]}},
+        "a locale that isn't text": {"name": {"en": "Home", "pt": float("nan")}},
+        "a description that fills the index": {"description": "x" * 1_000_000},
+        "locales that fill the index": {"name": {"en": "Home"} | {f"x{n}": "" for n in range(50_000)}},
     }
 
     def run_index(self, *releases: dict) -> tuple[list[tuple[str, str]], int]:

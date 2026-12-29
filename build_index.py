@@ -37,6 +37,8 @@ MAX_MANIFEST_BYTES = 2 << 20
 MAX_README_BYTES = 256 << 10
 MAX_ARCHIVE_BYTES = 20 << 20
 MAX_ICON_BYTES = 64 << 10
+#: Securo refuses an index over 4 MB, so no plugin may take much of it.
+MAX_ENTRY_BYTES = 16 << 10
 README_NAMES = ("README.md", "readme.md", "Readme.md")
 #: A plugin's icon, at the root of its repository like its README.
 ICON_NAMES = ("icon.png", "icon.webp")
@@ -77,7 +79,7 @@ def sha256(body: bytes) -> str:
 def _text(value, field: str) -> dict[str, str]:
     if isinstance(value, str):
         return {"en": value}
-    if not isinstance(value, dict) or not isinstance(value.get("en"), str):
+    if not isinstance(value, dict) or "en" not in value or not all(isinstance(text, str) for text in value.values()):
         raise Invalid(f"{field} needs text or a locale map with `en`")
     return value
 
@@ -194,7 +196,6 @@ class Output:
             archive: bytes | None = None, icon: bytes | None = None, stars: int = 0, stars_7d: int = 0, topics: list[str] | None = None,
             added_at: datetime | None = None, updated_at: datetime | None = None) -> dict:
         stem = f"{manifest['id'].replace('/', '--')}--{commit}"
-        (self.v1 / "manifests" / f"{stem}.json").write_bytes(manifest_body)
         entry = {
             "id": manifest["id"],
             "repository": manifest["repository"],
@@ -216,6 +217,9 @@ class Output:
             "added_at": iso(added_at) if added_at else None,
             "updated_at": iso(updated_at) if updated_at else None,
         }
+        if len(json.dumps(entry, indent=2, ensure_ascii=False).encode()) > MAX_ENTRY_BYTES:
+            raise Invalid(f"its name, description and lists take more than {MAX_ENTRY_BYTES // 1024} KB of the index")
+        (self.v1 / "manifests" / f"{stem}.json").write_bytes(manifest_body)
         if readme is not None and len(readme) <= MAX_README_BYTES:
             (self.v1 / "readmes" / f"{stem}.md").write_bytes(readme)
             entry |= {"readme": f"readmes/{stem}.md", "readme_sha256": sha256(readme)}
